@@ -10,6 +10,35 @@ LINKS = {
     "meta_github_url": "https://github.com/aldington-david/ClashMetaForAndroid",
     "clash_meta_core_url": "https://github.com/aldington-david/mihomo",
 }
+TFO_TARGETS = {
+    "core/src/foss/golang/go.mod": "./clash/third_party/tfo-go",
+    "core/src/main/golang/go.mod": "../../foss/golang/clash/third_party/tfo-go",
+}
+
+
+def tfo_replacements(text):
+    return [line.strip() for line in re.findall(
+        r"(?m)^[ \t]*(?:replace[ \t]+)?github\.com/metacubex/tfo-go[^\n]*=>[^\n]*$", text)]
+
+
+def configure_tfo_dependency(source, enabled):
+    for name, target in TFO_TARGETS.items():
+        path = source / name
+        text = path.read_text(encoding="utf-8")
+        declaration = f"replace github.com/metacubex/tfo-go => {target}"
+        existing = tfo_replacements(text)
+        if existing and (not enabled or existing != [declaration]):
+            raise ValueError(f"Unexpected TFO dependency replacement in {name}")
+        if enabled and not existing:
+            path.write_text(text.rstrip() + "\n\n" + declaration + "\n", encoding="utf-8", newline="\n")
+    validate_tfo_dependency(source, enabled)
+
+
+def validate_tfo_dependency(source, enabled):
+    for name, target in TFO_TARGETS.items():
+        expected = [f"replace github.com/metacubex/tfo-go => {target}"] if enabled else []
+        if tfo_replacements((source / name).read_text(encoding="utf-8")) != expected:
+            raise ValueError(f"{name} must use the pinned core's TFO dependency selection")
 
 
 def validate_default_settings(source):

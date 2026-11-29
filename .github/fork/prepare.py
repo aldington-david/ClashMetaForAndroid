@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 
 from customize import APP_ID, APP_NAME, customize, set_version, validate_source, validate_default_settings
+from customize import configure_tfo_dependency, validate_tfo_dependency
 from check_subscription_defaults import extract as subscription_source
 
 UPSTREAM = "MetaCubeX/ClashMetaForAndroid"
@@ -51,9 +52,32 @@ def git(*args, cwd=None, capture=False, authenticated=False):
 def release(repository, requested):
     endpoint = "tags/" + urllib.parse.quote(requested, safe="") if requested else "latest"
     item = api(f"repos/{repository}/releases/{endpoint}")
-    if item["draft"] or item["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", item["tag_name"]):
+    return stable_release_tag(repository, item)
+
+
+def stable_release_tag(repository, item):
+    if item["draft"] or item["prerelease"]:
+        raise ValueError(f"Not a stable semantic-version release: {repository}")
+    if repository == CORE:
+        core_version(item["tag_name"])
+    elif not re.fullmatch(r"v\d+\.\d+\.\d+", item["tag_name"]):
         raise ValueError(f"Not a stable semantic-version release: {repository}")
     return item["tag_name"]
+
+
+def core_version(tag):
+    match = re.fullmatch(r"(v\d+\.\d+\.\d+)(?:-r([1-9]\d*))?", tag)
+    if match is None:
+        raise ValueError("Unsupported custom core release tag: " + tag)
+    return match[1], int(match[2] or 0)
+
+
+def source_record(repository, revision, filename):
+    item = api(f"repos/{repository}/contents/{filename}?ref={urllib.parse.quote(revision, safe='')}")
+    record = json.loads(base64.b64decode(item["content"]))
+    if not isinstance(record, dict):
+        raise ValueError("Expected a source provenance object")
+    return record
 
 
 def commit(repository, tag):
@@ -86,6 +110,16 @@ def validate_retry(manifest, expected):
         raise ValueError("Unpublished source tag provenance or source fingerprint changed; review the failed tag before retrying")
 
 
+def validate_public_source(manifest, expected):
+    for name in ("upstream_repository", "upstream_tag", "upstream_sha", "core_repository", "core_tag", "core_sha",
+                 "release_tag", "application_id", "application_name", "fork_revision"):
+        if manifest.get(name) != expected[name]:
+            raise ValueError(f"Published tag identifies different source inputs: {name}; choose a new package revision")
+    for name, default in (("core_revision", 0), ("package_revision", manifest.get("fork_revision")), ("tfo_fallback", False)):
+        if manifest.get(name, default) != expected[name]:
+            raise ValueError(f"Published tag identifies different source inputs: {name}; choose a new package revision")
+
+
 def output(**values):
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         for name, value in values.items():
@@ -96,23 +130,30 @@ def prepare(args):
     repository = os.environ["GITHUB_REPOSITORY"]
     upstream_tag = release(UPSTREAM, args.upstream_tag)
     core_tag = release(CORE, args.core_tag)
-    tag = f"{upstream_tag}-anytls-{core_tag}-r{FORK_REVISION}"
+    core_base, core_revision = core_version(core_tag)
+    package_revision = FORK_REVISION + core_revision
+    tag = f"{upstream_tag}-anytls-{core_base}-r{package_revision}"
+    upstream_sha, core_sha = commit(UPSTREAM, upstream_tag), commit(CORE, core_tag)
+    tfo_fallback = source_record(CORE, core_sha, ".anytls-build.json").get("tfo_fallback", False)
+    if not isinstance(tfo_fallback, bool):
+        raise ValueError("Invalid core TFO fallback declaration")
+    expected = {
+        "upstream_repository": UPSTREAM, "upstream_tag": upstream_tag, "upstream_sha": upstream_sha,
+        "core_repository": CORE, "core_tag": core_tag, "core_sha": core_sha,
+        "release_tag": tag, "application_id": APP_ID, "source_fingerprint": source_fingerprint(),
+        "application_name": APP_NAME, "fork_revision": FORK_REVISION,
+        "core_revision": core_revision, "package_revision": package_revision, "tfo_fallback": tfo_fallback,
+    }
     existing_release = api(f"repos/{repository}/releases/tags/{tag}", missing_ok=True)
     if existing_release and not existing_release["draft"]:
         validate_public_release(existing_release, tag, upstream_tag)
+        validate_public_source(source_record(repository, tag, "build-info.json"), expected)
         output(build=False, tag=tag)
         print(f"Already published: {tag}")
         return
     destination = Path(args.source).resolve()
     if destination.exists():
         raise ValueError("Build source directory must not already exist")
-    upstream_sha, core_sha = commit(UPSTREAM, upstream_tag), commit(CORE, core_tag)
-    expected = {
-        "upstream_repository": UPSTREAM, "upstream_tag": upstream_tag, "upstream_sha": upstream_sha,
-        "core_repository": CORE, "core_tag": core_tag, "core_sha": core_sha,
-        "release_tag": tag, "application_id": APP_ID, "source_fingerprint": source_fingerprint(),
-        "application_name": APP_NAME, "fork_revision": FORK_REVISION,
-    }
     existing_tag = api(f"repos/{repository}/git/ref/tags/{tag}", missing_ok=True)
     if existing_tag:
         git("clone", "--depth", "1", "--branch", tag, f"https://github.com/{repository}.git", str(destination))
@@ -122,6 +163,7 @@ def prepare(args):
             raise ValueError("Unpublished tag source-rewrite files do not match its recorded fingerprint")
         validate_source(destination)
         validate_default_settings(destination)
+        validate_tfo_dependency(destination, tfo_fallback)
         if git("ls-files", "--stage", CORE_PATH, cwd=destination, capture=True).split()[:2] != ["160000", core_sha]:
             raise ValueError("Core gitlink does not match the pinned core commit")
     else:
@@ -133,6 +175,7 @@ def prepare(args):
         git("apply", "--check", str(CONTROLLER / ".github/fork/default-settings.patch"), cwd=destination)
         git("apply", str(CONTROLLER / ".github/fork/default-settings.patch"), cwd=destination)
         customize(destination)
+        configure_tfo_dependency(destination, tfo_fallback)
         validate_default_settings(destination)
         # Upstream signing material and workflows must never enter our release build.
         (destination / "release.keystore").unlink(missing_ok=True)
@@ -174,6 +217,17 @@ def self_test():
             return
         raise AssertionError("Invalid input accepted")
 
+    assert core_version("v1.19.34") == ("v1.19.34", 0)
+    assert core_version("v1.19.34-r1") == ("v1.19.34", 1)
+    assert core_version("v1.19.34-r10") == ("v1.19.34", 10)
+    for invalid in ("v1.19.34-r0", "v1.19.34-r01", "v1.19.34-beta", "v1.19.34-r1/other", "v1.19.34\n"):
+        rejects(lambda: core_version(invalid))
+    stable = {"draft": False, "prerelease": False, "tag_name": "v1.19.34-r1"}
+    assert stable_release_tag(CORE, stable) == "v1.19.34-r1"
+    rejects(lambda: stable_release_tag(UPSTREAM, stable))
+    for field in ("draft", "prerelease"):
+        rejects(lambda: stable_release_tag(CORE, dict(stable, **{field: True})))
+
     updated = set_version('versionName = "2.11.34"\nversionCode = 211034\n', "v2.11.35", 1_000_000_005)
     assert updated == 'versionName = "2.11.35"\nversionCode = 1000000005\n'
     for source, tag, code in [("", "v2.11.35", 1_000_000_005),
@@ -198,6 +252,19 @@ def self_test():
     rejects(lambda: validate_retry({"core_sha": "a" * 40}, expected))
     rejects(lambda: validate_retry(dict(expected, core_sha="c" * 40), expected))
     rejects(lambda: validate_retry(dict(expected, source_fingerprint="c" * 64), expected))
+    public_source = {
+        "upstream_repository": UPSTREAM, "upstream_tag": app_tag, "upstream_sha": "a" * 40,
+        "core_repository": CORE, "core_tag": "v1.19.34", "core_sha": "b" * 40,
+        "release_tag": tag, "application_id": APP_ID, "application_name": APP_NAME, "fork_revision": FORK_REVISION,
+    }
+    expected_public = dict(public_source, core_revision=0, package_revision=FORK_REVISION, tfo_fallback=False)
+    validate_public_source(public_source, expected_public)
+    revised_source = dict(public_source, core_tag="v1.19.34-r1", core_sha="c" * 40, core_revision=1,
+                          package_revision=FORK_REVISION + 1, tfo_fallback=True)
+    validate_public_source(revised_source, revised_source)
+    for field, value in (("core_tag", "v1.19.34"), ("core_sha", "b" * 40), ("fork_revision", FORK_REVISION + 1),
+                         ("core_revision", 0), ("package_revision", FORK_REVISION), ("tfo_fallback", False)):
+        rejects(lambda: validate_public_source(dict(revised_source, **{field: value}), revised_source))
 
     with tempfile.TemporaryDirectory(prefix="cmfa-self-test-", dir=CONTROLLER) as directory:
         source = Path(directory).resolve()
@@ -222,6 +289,21 @@ def self_test():
             path.write_text(xml, encoding="utf-8")
         customize(source)
         validate_source(source)
+        original_modules = {name: (source / name).read_bytes() for name in ("core/src/foss/golang/go.mod", "core/src/main/golang/go.mod")}
+        configure_tfo_dependency(source, False)
+        assert all((source / name).read_bytes() == value for name, value in original_modules.items())
+        configure_tfo_dependency(source, True)
+        configure_tfo_dependency(source, True)
+        for name in original_modules:
+            path = source / name
+            saved = path.read_text(encoding="utf-8")
+            path.write_text(saved.replace("third_party/tfo-go", "wrong-tfo"), encoding="utf-8")
+            rejects(lambda: validate_tfo_dependency(source, True))
+            rejects(lambda: configure_tfo_dependency(source, True))
+            path.write_text(saved, encoding="utf-8")
+        rejects(lambda: validate_tfo_dependency(source, False))
+        for name, value in original_modules.items():
+            (source / name).write_bytes(value)
         rejects(lambda: validate_default_settings(source))
         git("init", "--quiet", str(source))
         git("apply", "--check", str(CONTROLLER / ".github/fork/default-settings.patch"), cwd=source)

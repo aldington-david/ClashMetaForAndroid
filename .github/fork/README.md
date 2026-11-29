@@ -8,9 +8,26 @@ The default `anytls-reality` branch is the build controller. Every hour at minut
 
 The source tag contains the exact upstream app commit, the strictly applied structural `source.patch`, checked display-name and resource-link rewrites in `customize.py`, and the custom core's exact Git submodule commit. Resource links are selected by their XML resource names across all locales, without rewriting unrelated XML or depending on neighbouring translations. Package identity, signing settings, external-control actions, and the local core module paths are checked before creating a source tag.
 
-`build-info.json` records source commits, the controller commit, Android version code and a fingerprint of `source.patch`, `default-settings.patch`, `customize.py` and `check_subscription_defaults.py`. An unpublished failed tag can be retried only when its source provenance and this fingerprint still match; documentation and workflow-only edits do not change that fingerprint. A mismatched failed tag stops for review and is never rewritten automatically. Existing public releases do not need the new fingerprint, but their four required assets must still be present, uploaded and nonempty before synchronization skips them. Public releases appear only after compilation, signature verification and four-ABI verification pass; the publishing step refuses to overwrite an already-public release. Structural patch or native Go API conflicts continue to stop the build for review.
+`build-info.json` records source commits, the controller commit, Android version code and a fingerprint of `source.patch`, `default-settings.patch`, `customize.py` and `check_subscription_defaults.py`. An unpublished failed tag can be retried only when its source provenance and this fingerprint still match; documentation and workflow-only edits do not change that fingerprint. A mismatched failed tag stops for review and is never rewritten automatically. Existing public releases do not need the new fingerprint, but their pinned app/core sources and revision values must match, and their four required assets must be present, uploaded and nonempty before synchronization skips them. Public releases appear only after compilation, signature verification and four-ABI verification pass; the publishing step refuses to overwrite an already-public release. Structural patch or native Go API conflicts continue to stop the build for review.
 
 Only `cmfa-X.Y.Z-meta-universal-release.apk` is published, plus `SHA256SUMS`, `build-info.json` and `SIGNING-CERTIFICATE.txt`; renaming the application does not change the requested APK filename. The package contains arm64-v8a, armeabi-v7a, x86 and x86_64 cores built from the same custom source. Android `versionCode` is `1,000,000,000 + github.run_number`, fixed when a new source tag is created, and must exceed the previous custom build's `1,000,000,002`. The packaged application and launcher labels, version code, package ID and signing certificate are verified before publishing. Keep this workflow and its signing key when continuing the release series.
+
+## TFO 兼容核心修订
+
+核心发布 `v1.19.34-r1` 这类自有修订后，ICMFA 会自动重新编译 APK。
+应用上游仍只选择正式 `vX.Y.Z`；自有核心额外接受正整数 `-rN`。
+客户端标签保持 `应用版本-anytls-核心基础版本-r包修订号`，包修订号等于
+`fork_revision + core_revision`。例如当前客户端修订 4 搭配核心修订 1，
+生成 `v2.11.37-anytls-v1.19.34-r5`；没有核心后缀时，核心修订按 0 处理。
+来源记录保存完整 `core_tag`、`core_sha` 和两个修订值，Android 安装版本码继续
+按首次准备源码时的运行编号递增。手工选回旧核心若撞上不同来源的同名包，准备阶段会停止，保留原发布。
+
+TFO 修复由 mihomo 仓库维护。核心来源记录声明 `tfo_fallback: true` 时，
+准备阶段给两个 Android Go 入口添加本地依赖引用：`core/src/foss/golang/go.mod`
+指向 `./clash/third_party/tfo-go`，`core/src/main/golang/go.mod` 指向
+`../../foss/golang/clash/third_party/tfo-go`。二者使用同一个固定核心提交里的修正依赖；
+本仓库仅配置引用。CI 会核对两个入口实际解析到的目录，再构建四种 ABI。
+旧核心没有这项声明时，沿用原依赖选择，既有源码回放和手工核心选择继续可用。
 
 ## Initial settings
 

@@ -93,6 +93,27 @@ jobs:
           for patch_file in "$GITHUB_WORKSPACE"/.github/patch/*.patch; do
             patch --batch --forward -p 1 < "$patch_file"
           done
+      - name: Verify both Android modules use the pinned TFO dependency
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, '.github/fork')
+          from customize import TFO_TARGETS, validate_tfo_dependency
+          root = Path.cwd()
+          enabled = json.loads(Path('build-info.json').read_text()).get('tfo_fallback', False)
+          validate_tfo_dependency(root, enabled)
+          if enabled:
+              expected = (root / 'core/src/foss/golang/clash/third_party/tfo-go').resolve()
+              for name in TFO_TARGETS:
+                  actual = subprocess.check_output(
+                      ['go', 'list', '-m', '-f', '{{.Dir}}', 'github.com/metacubex/tfo-go'],
+                      cwd=(root / name).parent, text=True).strip()
+                  assert Path(actual).resolve() == expected, f'{name} resolved a different TFO dependency'
+              print('Both Android Go modules use the pinned core TFO snapshot')
+          else:
+              print('Legacy core keeps its upstream TFO dependency selection')
+          PY
       - name: Install pinned Android SDK and NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;3.22.1'
