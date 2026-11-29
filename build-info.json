@@ -1,0 +1,18 @@
+{
+  "upstream_repository": "MetaCubeX/ClashMetaForAndroid",
+  "upstream_tag": "v2.11.37",
+  "upstream_sha": "f454fa8c569ea2a2396f2fe453ac8263832001d8",
+  "core_repository": "aldington-david/mihomo",
+  "core_tag": "v1.19.34-r1",
+  "core_sha": "12e63f92a006236c7e81b116ec3a0398783618df",
+  "release_tag": "v2.11.37-anytls-v1.19.34-r5",
+  "application_id": "com.github.aldingtondavid.cmfa",
+  "source_fingerprint": "83f6684f4d968f96b3ea71898c7c73ca2e476bc06b1f0c4f19a3bb1ec5c2357f",
+  "application_name": "ICMFA",
+  "fork_revision": 4,
+  "core_revision": 1,
+  "package_revision": 5,
+  "tfo_fallback": true,
+  "version_code": 1000000257,
+  "controller_sha": "9a57a4147ff9099c780d9a366be35dcc4db9e62e"
+}
